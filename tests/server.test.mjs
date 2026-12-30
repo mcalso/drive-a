@@ -134,9 +134,21 @@ test('End-to-end WebSocket single-holder lease, spectator privacy, write/delete/
       reqId: 'w1',
       name: 'HELLO.TXT',
       dataBase64: Buffer.from('HI FROM ALICE', 'utf8').toString('base64'),
+      allowOverwrite: false,
     });
     const wOk = await c1.waitFor((m) => m.type === 'holder:action_ok' && m.reqId === 'w1');
     assert.equal(wOk.data.name, 'HELLO.TXT');
+
+    // Duplicate filename with allowOverwrite: false MUST be rejected (prevents silent overwrite)
+    c1.send({
+      type: 'holder:write_file',
+      reqId: 'w_dup',
+      name: 'HELLO.TXT',
+      dataBase64: Buffer.from('CLOBBER', 'utf8').toString('base64'),
+      allowOverwrite: false,
+    });
+    const wDupErr = await c1.waitFor((m) => m.type === 'error' && m.reqId === 'w_dup');
+    assert.match(wDupErr.message, /FILE_EXISTS/);
 
     // Client 1 ejects -> gets receipt AND Client 2 automatically receives holder:granted!
     c1.send({ type: 'holder:eject', createPassTicket: false });

@@ -533,7 +533,7 @@ export class DriveAEngine extends EventEmitter {
     };
   }
 
-  writeFile(clientId, rawName, dataBase64, { isRepair = false, petFed = false } = {}) {
+  writeFile(clientId, rawName, dataBase64, { isRepair = false, petFed = false, allowOverwrite = true } = {}) {
     const h = this._assertHolder(clientId, true);
     const buf = Buffer.from(String(dataBase64 || ''), 'base64');
     if (buf.length > DISK_SIZE) {
@@ -541,6 +541,9 @@ export class DriveAEngine extends EventEmitter {
     }
     const { fullName } = normalize83Name(rawName);
     const existed = this.disk.findFile(fullName);
+    if (existed && !allowOverwrite) {
+      throw new Error(`FILE_EXISTS: A:\\${fullName} already exists`);
+    }
     const res = this.disk.writeFile(fullName, buf);
 
     const prevMeta = this.meta.fileMeta[fullName];

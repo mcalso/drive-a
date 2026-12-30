@@ -293,8 +293,8 @@ Type HELP for commands (DIR, TYPE, DEL, CHKDSK, UNDELETE, FORMAT).
           </label>
           <select id="photoModeSelect" class="w95-input" style="height:26px;padding:2px 4px">
             <option value="true240">24-bit Crisp (240px)</option>
-            <option value="true140">24-bit Compact (140px)</option>
-            <option value="retro96">8-bit Retro Dither (96px)</option>
+            <option value="true128">24-bit Compact (128px)</option>
+            <option value="retro64">8-bit Retro Dither (64px)</option>
           </select>
           <span id="paintSizeEst" style="font-family:var(--font-mono);font-size:11px;margin-left:auto">3,382 B (48×48 BMP)</span>
         </div>
@@ -329,6 +329,24 @@ Type HELP for commands (DIR, TYPE, DEL, CHKDSK, UNDELETE, FORMAT).
           <button id="btnDownloadReceipt" class="w95-btn primary" data-i18n="downloadPng">DOWNLOAD PNG CARD</button>
           <button id="btnCopyReceiptText" class="w95-btn" data-i18n="copyReceipt">COPY TEXT</button>
           <button id="btnCloseReceipt2" class="w95-btn" data-i18n="closeBtn">CLOSE</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: File Name Conflict Confirmation -->
+  <div id="conflictModal" class="modal-backdrop hidden" style="z-index:2500">
+    <div class="w95-panel modal-box" style="max-width:440px;">
+      <div class="w95-titlebar danger">
+        <span id="conflictTitle">FILE NAME CONFLICT</span>
+        <button class="w95-btn" id="closeConflictBtn" style="padding:1px 6px">✕</button>
+      </div>
+      <div class="modal-body" style="font-family:var(--font-mono);font-size:12px;">
+        <div id="conflictMessage" style="line-height:1.5"></div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">
+          <button id="btnConflictRename" class="w95-btn primary"></button>
+          <button id="btnConflictOverwrite" class="w95-btn danger"></button>
+          <button id="btnConflictCancel" class="w95-btn">CANCEL</button>
         </div>
       </div>
     </div>

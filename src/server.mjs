@@ -361,6 +361,7 @@ export function createDriveAServer(opts = {}) {
             const result = engine.writeFile(client.id, msg.name, msg.dataBase64, {
               isRepair: Boolean(msg.isRepair),
               petFed: Boolean(msg.petFed),
+              allowOverwrite: msg.allowOverwrite !== false,
             });
             client.sendJson({ type: 'holder:action_ok', reqId, action: 'write', data: result });
             break;

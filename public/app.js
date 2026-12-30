@@ -97,6 +97,113 @@ function b64ToUtf8(b64) {
   return new TextDecoder('utf-8', { fatal: false }).decode(b64ToBytes(b64));
 }
 
+const VALID_83_CLIENT = /[^A-Z0-9_\-~!#$%^&(){}]/g;
+
+/** Mirror server FAT12 8.3 normalization so collisions are caught before writing. */
+function normalizeClient83(rawName) {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/^.*[\\/]/, '')
+    .toUpperCase();
+  const dotIdx = cleaned.lastIndexOf('.');
+  let base = (dotIdx >= 0 ? cleaned.slice(0, dotIdx) : cleaned).replace(VALID_83_CLIENT, '').slice(0, 8);
+  const ext = (dotIdx >= 0 ? cleaned.slice(dotIdx + 1) : '').replace(VALID_83_CLIENT, '').slice(0, 3);
+  if (!base) base = 'FILE';
+  return ext ? `${base}.${ext}` : base;
+}
+
+function getExistingFileMap() {
+  const m = new Map();
+  for (const f of state.diskState?.files || []) {
+    m.set(f.name.toUpperCase(), f);
+  }
+  return m;
+}
+
+/** Suggest a unique non-conflicting DOS 8.3 name (e.g. ART.BMP -> ART_2.BMP). */
+function suggestUnique83Name(rawName) {
+  const normalized = normalizeClient83(rawName);
+  const existing = getExistingFileMap();
+  if (!existing.has(normalized)) return normalized;
+  const dotIdx = normalized.lastIndexOf('.');
+  const base = dotIdx >= 0 ? normalized.slice(0, dotIdx) : normalized;
+  const ext = dotIdx >= 0 ? normalized.slice(dotIdx + 1) : '';
+  for (let n = 2; n <= 999; n++) {
+    const suffix = `_${n}`;
+    const trimmedBase = base.slice(0, Math.max(1, 8 - suffix.length));
+    const candidate = ext ? `${trimmedBase}${suffix}.${ext}` : `${trimmedBase}${suffix}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return normalized;
+}
+
+/** Open authentic Win95 3-button conflict dialog: Auto-Rename / Overwrite / Cancel. */
+function askFileConflict(fullName, existingFile, suggestedName) {
+  return new Promise((resolve) => {
+    const zh = state.lang === 'zh';
+    $('conflictTitle').textContent = zh ? '文件名冲突警告' : 'FILE NAME CONFLICT';
+    $('conflictMessage').innerHTML = zh
+      ? `盘中已存在 <b>A:\\${escapeHtml(fullName)}</b>（${existingFile.size.toLocaleString()} B，创建者：${escapeHtml(existingFile.creator || 'UNKNOWN')}）。<br><br>为防止误删他人文件，请选择处理方式：`
+      : `<b>A:\\${escapeHtml(fullName)}</b> already exists on this floppy (${existingFile.size.toLocaleString()} B, by ${escapeHtml(existingFile.creator || 'UNKNOWN')}).<br><br>Choose how to proceed:`;
+    $('btnConflictRename').textContent = zh
+      ? `自动改名为 A:\\${suggestedName}（保留原文件）`
+      : `AUTO-RENAME TO A:\\${suggestedName} (KEEP BOTH)`;
+    $('btnConflictOverwrite').textContent = zh
+      ? `覆盖原文件 A:\\${fullName}`
+      : `OVERWRITE EXISTING A:\\${fullName}`;
+    $('btnConflictCancel').textContent = zh ? '取消' : 'CANCEL';
+
+    const finish = (choice) => {
+      $('conflictModal').classList.add('hidden');
+      $('btnConflictRename').onclick = null;
+      $('btnConflictOverwrite').onclick = null;
+      $('btnConflictCancel').onclick = null;
+      $('closeConflictBtn').onclick = null;
+      resolve(choice);
+    };
+
+    $('btnConflictRename').onclick = () => finish({ action: 'rename', name: suggestedName });
+    $('btnConflictOverwrite').onclick = () => finish({ action: 'overwrite', name: fullName });
+    $('btnConflictCancel').onclick = () => finish({ action: 'cancel' });
+    $('closeConflictBtn').onclick = () => finish({ action: 'cancel' });
+    $('conflictModal').classList.remove('hidden');
+  });
+}
+
+/**
+ * Safe file writer: prevents accidental silent overwrites across Explorer, Paint, and Uploads.
+ */
+async function safeWriteFile({ name, dataBase64, isRepair = false, petFed = false, editingExistingName = null }) {
+  let targetName = normalizeClient83(name);
+  let allowOverwrite = false;
+
+  const existing = getExistingFileMap().get(targetName);
+  const isEditingSameFile = Boolean(editingExistingName && normalizeClient83(editingExistingName) === targetName);
+
+  if (existing && (isRepair || isEditingSameFile)) {
+    allowOverwrite = true;
+  } else if (existing) {
+    const suggested = suggestUnique83Name(targetName);
+    const choice = await askFileConflict(targetName, existing, suggested);
+    if (choice.action === 'cancel') return null;
+    if (choice.action === 'rename') {
+      targetName = choice.name;
+      allowOverwrite = false;
+    } else if (choice.action === 'overwrite') {
+      allowOverwrite = true;
+    }
+  }
+
+  return wsRequest({
+    type: 'holder:write_file',
+    name: targetName,
+    dataBase64,
+    isRepair,
+    petFed,
+    allowOverwrite,
+  });
+}
+
 function wsRequest(payload) {
   return new Promise((resolve, reject) => {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
@@ -737,6 +844,8 @@ let paintColor = 4;
 let painting = false;
 let lastPaintPt = null;
 let importedBmpBytes = null;
+let importedPhotoEl = null;
+let importedPhotoBase = 'PHOTO';
 
 function initPixelPainter() {
   const c = $('paintCanvas');
@@ -789,8 +898,9 @@ function initPixelPainter() {
   }
 
   function paintStrokeEvent(ev) {
-    if (importedBmpBytes) {
+    if (importedBmpBytes || importedPhotoEl) {
       importedBmpBytes = null;
+      importedPhotoEl = null;
       redrawPaint();
     }
     $('paintSizeEst').textContent = `${54 + 1024 + PAINT_DIM * PAINT_DIM} B (48×48 BMP)`;
@@ -841,40 +951,62 @@ function initPixelPainter() {
 
   $('btnClearPaint').onclick = () => {
     importedBmpBytes = null;
+    importedPhotoEl = null;
     paintGrid.fill(15);
     redrawPaint();
     $('paintSizeEst').textContent = `${54 + 1024 + PAINT_DIM * PAINT_DIM} B (48×48 BMP)`;
   };
 
+  function reconvertImportedPhoto() {
+    if (!importedPhotoEl) return;
+    const img = importedPhotoEl;
+    const mode = $('photoModeSelect')?.value || 'true240';
+    const srcW = img.naturalWidth || img.width || 64;
+    const srcH = img.naturalHeight || img.height || 64;
+    const res =
+      mode === 'retro64'
+        ? imageElementToRetroBmp(img, 64)
+        : mode === 'true128'
+          ? imageElementToTrueColorBmp(img, 128)
+          : imageElementToTrueColorBmp(img, 240);
+    importedBmpBytes = res.bytes;
+
+    const blob = new Blob([res.bytes], { type: 'image/bmp' });
+    const prev = new Image();
+    prev.onload = () => {
+      // Disable smoothing in preview so resolution difference (240px vs 128px vs 64px) is immediately visible
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, c.width, c.height);
+      const fit = Math.min(c.width / res.width, c.height / res.height);
+      const dw = Math.round(res.width * fit);
+      const dh = Math.round(res.height * fit);
+      ctx.drawImage(prev, Math.round((c.width - dw) / 2), Math.round((c.height - dh) / 2), dw, dh);
+      URL.revokeObjectURL(prev.src);
+    };
+    prev.src = URL.createObjectURL(blob);
+
+    const tag = mode === 'retro64' ? '8-bit Dither' : '24-bit TrueColor';
+    const smallNote = Math.max(srcW, srcH) < (mode === 'retro64' ? 64 : mode === 'true128' ? 128 : 240)
+      ? ` · src ${srcW}×${srcH}`
+      : '';
+    $('paintSizeEst').textContent = `${res.bytes.length.toLocaleString()} B (${res.width}×${res.height} ${tag}${smallNote})`;
+  }
+
+  $('photoModeSelect').onchange = () => {
+    reconvertImportedPhoto();
+  };
+
   $('photoDitherInput').onchange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const mode = $('photoModeSelect')?.value || 'true240';
     const img = new Image();
     img.onload = () => {
-      const res =
-        mode === 'retro96'
-          ? imageElementToRetroBmp(img, 96)
-          : mode === 'true140'
-            ? imageElementToTrueColorBmp(img, 140)
-            : imageElementToTrueColorBmp(img, 240);
-      importedBmpBytes = res.bytes;
-      const blob = new Blob([res.bytes], { type: 'image/bmp' });
-      const prev = new Image();
-      prev.onload = () => {
-        ctx.imageSmoothingEnabled = mode !== 'retro96';
-        ctx.fillStyle = '#000';
-        ctx.fillRect(0, 0, c.width, c.height);
-        const fit = Math.min(c.width / res.width, c.height / res.height);
-        const dw = Math.round(res.width * fit);
-        const dh = Math.round(res.height * fit);
-        ctx.drawImage(prev, Math.round((c.width - dw) / 2), Math.round((c.height - dh) / 2), dw, dh);
-      };
-      prev.src = URL.createObjectURL(blob);
-      const base = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'PHOTO';
-      $('paintFilename').value = `${base}.BMP`;
-      const tag = mode === 'retro96' ? '8-bit Dither BMP' : '24-bit TrueColor BMP';
-      $('paintSizeEst').textContent = `${res.bytes.length.toLocaleString()} B (${res.width}×${res.height} ${tag})`;
+      importedPhotoEl = img;
+      importedPhotoBase =
+        file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'PHOTO';
+      $('paintFilename').value = suggestUnique83Name(`${importedPhotoBase}.BMP`);
+      reconvertImportedPhoto();
     };
     img.src = URL.createObjectURL(file);
     e.target.value = '';
@@ -884,11 +1016,11 @@ function initPixelPainter() {
     const rawName = ($('paintFilename').value.trim() || 'ART.BMP').replace(/\.[^.]+$/, '') + '.BMP';
     const bytes = importedBmpBytes || encodeIndexedBmpBytes(PAINT_DIM, PAINT_DIM, paintGrid);
     try {
-      const res = await wsRequest({
-        type: 'holder:write_file',
+      const res = await safeWriteFile({
         name: rawName,
         dataBase64: bytesToB64(bytes),
       });
+      if (!res) return; // cancelled in conflict modal
       $('paintModal').classList.add('hidden');
       showToast(`Burned A:\\${res.data.name} (${res.data.size.toLocaleString()} B)!`);
     } catch (err) {
@@ -1064,7 +1196,8 @@ function bindEvents() {
 
   // New Text File
   $('btnNewTxt').onclick = () => {
-    state.currentFile = { name: 'NOTE.TXT', ext: 'TXT', isNew: true, rotCount: 0, ageHands: 0 };
+    const freshName = suggestUnique83Name('NOTE.TXT');
+    state.currentFile = { name: freshName, ext: 'TXT', isNew: true, rotCount: 0, ageHands: 0 };
     switchTab('viewer');
     $('viewerEmpty').classList.add('hidden');
     $('bmpStage').classList.add('hidden');
@@ -1072,7 +1205,7 @@ function bindEvents() {
     $('notepadArea').classList.remove('hidden');
     $('btnSaveText').classList.remove('hidden');
     $('btnRepairText').classList.add('hidden');
-    $('viewerFilename').value = 'NOTE.TXT';
+    $('viewerFilename').value = freshName;
     $('viewerMeta').textContent = 'NEW FILE';
     $('notepadArea').value = '';
     $('notepadArea').focus();
@@ -1080,12 +1213,19 @@ function bindEvents() {
 
   $('btnSaveText').onclick = async () => {
     const name = $('viewerFilename').value.trim() || 'NOTE.TXT';
+    const editingExistingName = state.currentFile && !state.currentFile.isNew ? state.currentFile.name : null;
     try {
-      const res = await wsRequest({
-        type: 'holder:write_file',
+      const res = await safeWriteFile({
         name,
         dataBase64: utf8ToB64($('notepadArea').value),
+        editingExistingName,
       });
+      if (!res) return;
+      state.currentFile = {
+        ...(state.currentFile || {}),
+        name: res.data.name,
+        isNew: false,
+      };
       showToast(`Saved A:\\${res.data.name} (${res.data.size.toLocaleString()} B)`);
       $('viewerFilename').value = res.data.name;
     } catch (err) {
@@ -1098,12 +1238,13 @@ function bindEvents() {
     const isText = !$('notepadArea').classList.contains('hidden');
     const b64 = isText ? utf8ToB64($('notepadArea').value) : state.currentFile.dataBase64;
     try {
-      const res = await wsRequest({
-        type: 'holder:write_file',
+      const res = await safeWriteFile({
         name: state.currentFile.name,
         dataBase64: b64,
         isRepair: true,
+        editingExistingName: state.currentFile.name,
       });
+      if (!res) return;
       showToast(`Transcribed & repaired A:\\${res.data.name} — Bit-Rot reset to 0!`);
       $('btnRepairText').classList.add('hidden');
     } catch (err) {
@@ -1123,11 +1264,11 @@ function bindEvents() {
         const converted = imageElementToTrueColorBmp(img, 240);
         const base = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'IMG';
         try {
-          const res = await wsRequest({
-            type: 'holder:write_file',
+          const res = await safeWriteFile({
             name: `${base}.BMP`,
             dataBase64: bytesToB64(converted.bytes),
           });
+          if (!res) return;
           showToast(
             `Burned A:\\${res.data.name} (${converted.width}×${converted.height} 24-bit BMP, ${res.data.size.toLocaleString()} B)!`
           );
@@ -1142,19 +1283,24 @@ function bindEvents() {
     const buf = new Uint8Array(await file.arrayBuffer());
     if (buf.length > 1400000) return showToast('File exceeds 1.44MB floppy capacity!', true);
     try {
-      const res = await wsRequest({
-        type: 'holder:write_file',
+      const res = await safeWriteFile({
         name: file.name,
         dataBase64: bytesToB64(buf),
       });
+      if (!res) return;
       showToast(`Burned A:\\${res.data.name} (${res.data.size.toLocaleString()} B)`);
     } catch (err) {
       showToast(err.message, true);
     }
   };
 
-  // Pixel Paint modal
-  $('btnOpenPaint').onclick = () => $('paintModal').classList.remove('hidden');
+  // Pixel Paint modal (auto-pick fresh non-conflicting ART_N.BMP name!)
+  $('btnOpenPaint').onclick = () => {
+    if (!importedPhotoEl) {
+      $('paintFilename').value = suggestUnique83Name('ART.BMP');
+    }
+    $('paintModal').classList.remove('hidden');
+  };
   $('closePaintBtn').onclick = () => $('paintModal').classList.add('hidden');
 
   // HEXVIEW controls
