@@ -476,7 +476,7 @@ async function openFile(name) {
       if (f.rotCount > 0) $('btnRepairText').classList.remove('hidden');
     } else if (ext === 'HTM' || ext === 'HTML') {
       $('sandboxWrap').classList.remove('hidden');
-      runInOfflineSandbox(b64ToUtf8(f.dataBase64));
+      runInOfflineSandbox(f.sandboxUrl, b64ToUtf8(f.dataBase64));
       if (f.rotCount > 0) $('btnRepairText').classList.remove('hidden');
     } else {
       $('notepadArea').classList.remove('hidden');
@@ -490,15 +490,23 @@ async function openFile(name) {
 }
 
 /**
- * Inject strict CSP (default-src 'none') and mount user .HTM folk-app inside an
- * opaque-origin sandboxed iframe (allow-scripts ONLY, zero network, zero DOM escape).
+ * Mount user .HTM folk-app via the server's HTTP-header CSP enforced endpoint
+ * (/sandbox-app/<nonce>) inside an opaque-origin sandbox="allow-scripts" iframe
+ * (zero allow-same-origin, zero network, unbypassable HTTP CSP header).
  */
-function runInOfflineSandbox(rawHtml) {
+function runInOfflineSandbox(sandboxUrl, rawHtml) {
+  const frame = $('sandboxFrame');
+  if (sandboxUrl) {
+    frame.removeAttribute('srcdoc');
+    frame.src = sandboxUrl;
+    return;
+  }
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
   const hardened = /<head[^>]*>/i.test(rawHtml)
     ? rawHtml.replace(/<head([^>]*)>/i, `<head$1>${cspMeta}`)
     : `<!doctype html><html><head>${cspMeta}</head><body>${rawHtml}</body></html>`;
-  $('sandboxFrame').srcdoc = hardened;
+  frame.removeAttribute('src');
+  frame.srcdoc = hardened;
 }
 
 // Listen to safe postMessage bridge from sandboxed .HTM folk-apps (PET.HTM, CANVAS.HTM, etc.)

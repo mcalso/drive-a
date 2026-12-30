@@ -194,10 +194,25 @@ export class WsClient extends EventEmitter {
 }
 
 export class WsServer extends EventEmitter {
-  constructor(httpServer, { path = '/ws', pingIntervalMs = 25000 } = {}) {
+  constructor(
+    httpServer,
+    {
+      path = '/ws',
+      pingIntervalMs = 25000,
+      maxTotalConnections = 300,
+      maxConnectionsPerIp = 5,
+      getClientIp = null,
+      isIpBanned = null,
+    } = {}
+  ) {
     super();
     this.path = path;
     this.clients = new Set();
+    this.ipCounts = new Map();
+    this.maxTotalConnections = maxTotalConnections;
+    this.maxConnectionsPerIp = maxConnectionsPerIp;
+    this.getClientIp = getClientIp || ((req) => req.socket?.remoteAddress || 'unknown');
+    this.isIpBanned = isIpBanned || (() => false);
 
     httpServer.on('upgrade', (req, socket, head) => {
       const reqPath = (req.url || '/').split('?')[0];
@@ -206,6 +221,24 @@ export class WsServer extends EventEmitter {
         socket.destroy();
         return;
       }
+      const clientIp = this.getClientIp(req);
+      if (this.isIpBanned(clientIp)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if (this.clients.size >= this.maxTotalConnections) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const curIpCount = this.ipCounts.get(clientIp) || 0;
+      if (curIpCount >= this.maxConnectionsPerIp) {
+        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
       const key = req.headers['sec-websocket-key'];
       const upgrade = String(req.headers.upgrade || '').toLowerCase();
       if (!key || upgrade !== 'websocket') {
@@ -222,8 +255,15 @@ export class WsServer extends EventEmitter {
       );
 
       const client = new WsClient(socket, req);
+      client.ip = clientIp;
       this.clients.add(client);
-      client.on('close', () => this.clients.delete(client));
+      this.ipCounts.set(clientIp, curIpCount + 1);
+      client.on('close', () => {
+        this.clients.delete(client);
+        const next = (this.ipCounts.get(clientIp) || 1) - 1;
+        if (next <= 0) this.ipCounts.delete(clientIp);
+        else this.ipCounts.set(clientIp, next);
+      });
       this.emit('connection', client, req);
       if (head && head.length > 0) {
         client._onData(head);

@@ -61,6 +61,9 @@ test('End-to-end WebSocket single-holder lease, spectator privacy, write/delete/
     minFormatHoldSeconds: 0,
     formatStepMs: 5, // fast 80-cylinder sweep (~400ms) for testing
     bitRotGraceHands: 1,
+    ejectCooldownSeconds: 0,
+    maxWsPerIp: 10,
+    adminToken: 'super-secret-admin-key',
   });
 
   await new Promise((res) => app.server.listen(0, '127.0.0.1', res));
@@ -70,10 +73,16 @@ test('End-to-end WebSocket single-holder lease, spectator privacy, write/delete/
 
   const c1 = await openWs(wsUrl);
   const c2 = await openWs(wsUrl);
+  // Distinguish simulated IPs for anti-monopoly test compatibility
+  app.engine.sessions.forEach((s, id) => {
+    if (!s.ip || s.ip === '127.0.0.1') s.ip = `10.0.0.${id.slice(0, 2)}`;
+  });
 
   try {
     const w1 = await c1.waitFor((m) => m.type === 'welcome');
     const w2 = await c2.waitFor((m) => m.type === 'welcome');
+    app.engine.sessions.get(w1.data.clientId).ip = '10.0.0.1';
+    app.engine.sessions.get(w2.data.clientId).ip = '10.0.0.2';
     assert.equal(w1.data.publicState.era, 1);
     assert.equal(w1.data.publicState.sectorMap.length, 2880);
     // Spectators NEVER see filenames in publicState!
@@ -86,6 +95,21 @@ test('End-to-end WebSocket single-holder lease, spectator privacy, write/delete/
     assert.ok(granted1.data.diskState.files.some((f) => f.name === 'PET.HTM'));
     assert.equal(granted1.data.diskState.deletedGhosts.length, 1);
     assert.equal(granted1.data.diskState.deletedGhosts[0].ghostName, '?EY.TXT');
+
+    // Verify HTTP-header enforced CSP sandbox URL for PET.HTM (single-use!)
+    c1.send({ type: 'holder:read_file', reqId: 'pet1', name: 'PET.HTM' });
+    const petData = await c1.waitFor((m) => m.type === 'holder:file_data' && m.reqId === 'pet1');
+    assert.ok(petData.data.sandboxUrl.startsWith('/sandbox-app/'));
+    const sbRes = await fetch(`${baseUrl}${petData.data.sandboxUrl}`);
+    assert.equal(sbRes.status, 200);
+    assert.match(sbRes.headers.get('content-security-policy') || '', /default-src 'none'/);
+    // Second fetch of same single-use sandbox URL returns 404
+    const sbRes2 = await fetch(`${baseUrl}${petData.data.sandboxUrl}`);
+    assert.equal(sbRes2.status, 404);
+
+    // Verify ADMIN_TOKEN rejects unauthorized requests and allows authorized delete/kick
+    const unauthAdmin = await fetch(`${baseUrl}/api/admin/kick`, { method: 'POST' });
+    assert.equal(unauthAdmin.status, 401);
 
     // Client 2 joins queue -> must wait at position 1
     c2.send({ type: 'queue:join', callsign: 'BOB', region: 'BERLIN' });

@@ -57,13 +57,17 @@ export class DriveAEngine extends EventEmitter {
     this.bitRotGraceHands = Number(opts.bitRotGraceHands ?? 5);
     this.formatStepMs = Number(opts.formatStepMs ?? 300); // 80 * 300ms = 24s sweep
     this.passTicketSeconds = Number(opts.passTicketSeconds ?? 600); // 10 min
+    this.maxMuseumEras = Number(opts.maxMuseumEras ?? 100);
+    this.ejectCooldownSeconds = Number(opts.ejectCooldownSeconds ?? 30);
+    this.maxOpsPerMinute = Number(opts.maxOpsPerMinute ?? 45);
 
     fs.mkdirSync(this.museumDir, { recursive: true });
 
     // Runtime volatile session state
-    this.sessions = new Map(); // clientId -> { clientId, callsign, region, lastChatAt }
+    this.sessions = new Map(); // clientId -> { clientId, ip, callsign, region, lastChatAt, opTimestamps }
     this.holder = null;
     this.queue = []; // array of clientIds
+    this.ipCooldownUntil = new Map(); // ip -> epochMs
     this.passTicket = null; // { code, createdByHand, createdByCallsign, expiresAt }
     this.formatJob = null; // { cylinder, timer, epitaph, label, byCallsign, byHand, clientId }
 
@@ -90,6 +94,7 @@ export class DriveAEngine extends EventEmitter {
         totalUndeletes: saved.totalUndeletes || 0,
         fileMeta: saved.fileMeta || {},
         museum: saved.museum || [],
+        bannedIps: Array.isArray(saved.bannedIps) ? saved.bannedIps : [],
         chat: Array.isArray(saved.chat) ? saved.chat.slice(-MAX_CHAT_HISTORY) : [],
       };
       const buf = fs.readFileSync(this.imgPath);
@@ -109,6 +114,7 @@ export class DriveAEngine extends EventEmitter {
         totalUndeletes: 0,
         fileMeta: {},
         museum: [],
+        bannedIps: [],
         chat: [
           {
             id: crypto.randomBytes(4).toString('hex'),
@@ -185,16 +191,62 @@ export class DriveAEngine extends EventEmitter {
   }
 
   /** Register a connected client session. */
-  registerClient(clientId, { callsign, region } = {}) {
+  registerClient(clientId, { callsign, region, ip = 'unknown' } = {}) {
     const sess = {
       clientId,
+      ip,
       callsign: sanitizeCallsign(callsign),
       region: sanitizeRegion(region),
       lastChatAt: 0,
+      opTimestamps: [],
     };
     this.sessions.set(clientId, sess);
     this._emitPublicUpdate();
     return sess;
+  }
+
+  isIpBanned(ip) {
+    return Boolean(ip && this.meta.bannedIps && this.meta.bannedIps.includes(ip));
+  }
+
+  banIp(ip) {
+    const clean = String(ip || '').trim();
+    if (!clean) throw new Error('IP required');
+    if (!this.meta.bannedIps.includes(clean)) {
+      this.meta.bannedIps.push(clean);
+      this._persist();
+    }
+    // Kick any active sessions or holder from this IP
+    for (const [cid, sess] of [...this.sessions.entries()]) {
+      if (sess.ip === clean) {
+        this.emit('admin:disconnect_client', { clientId: cid });
+        this.disconnectClient(cid);
+      }
+    }
+    return { banned: clean, totalBanned: this.meta.bannedIps.length };
+  }
+
+  unbanIp(ip) {
+    const clean = String(ip || '').trim();
+    this.meta.bannedIps = this.meta.bannedIps.filter((x) => x !== clean);
+    this._persist();
+    return { unbanned: clean, totalBanned: this.meta.bannedIps.length };
+  }
+
+  adminKickHolder(reason = 'admin_kick') {
+    if (!this.holder) return { kicked: false };
+    const info = { callsign: this.holder.callsign, ip: this.holder.ip, handNumber: this.holder.handNumber };
+    this._releaseHolder(reason, false);
+    return { kicked: true, ...info };
+  }
+
+  adminDeleteFile(rawName) {
+    const deleted = this.disk.deleteFile(rawName);
+    this._pushSystemChat(`SYSOP removed A:\\${deleted.name} for policy moderation.`);
+    this._persist();
+    this._emitHolderDiskUpdate();
+    this._emitPublicUpdate();
+    return { name: deleted.name, size: deleted.size };
   }
 
   updateIdentity(clientId, { callsign, region } = {}) {
@@ -231,11 +283,28 @@ export class DriveAEngine extends EventEmitter {
   joinQueue(clientId, ticketCode = null) {
     const sess = this.sessions.get(clientId);
     if (!sess) throw new Error('Unknown session');
+    if (this.isIpBanned(sess.ip)) throw new Error('IP is banned');
     if (this.holder && this.holder.clientId === clientId) {
       return { granted: true, position: 0 };
     }
 
     const now = Date.now();
+    // Anti-monopoly: prevent same IP from hogging multiple slots when others are waiting
+    const hasActiveCrowd = Boolean(this.holder || this.queue.length > 0);
+    if (hasActiveCrowd && sess.ip && sess.ip !== 'unknown') {
+      if (this.holder && this.holder.ip === sess.ip) {
+        throw new Error('Another tab from your IP already holds A:\\');
+      }
+      const alreadyQueuedFromIp = this.queue.some((cid) => cid !== clientId && this.sessions.get(cid)?.ip === sess.ip);
+      if (alreadyQueuedFromIp) {
+        throw new Error('Your IP already has a seat in the floppy queue');
+      }
+      const cdUntil = this.ipCooldownUntil.get(sess.ip) || 0;
+      if (cdUntil > now) {
+        const left = Math.ceil((cdUntil - now) / 1000);
+        throw new Error(`Give other strangers a turn — cooldown ${left}s remaining`);
+      }
+    }
     const validTicket =
       ticketCode &&
       this.passTicket &&
@@ -284,6 +353,7 @@ export class DriveAEngine extends EventEmitter {
       this.meta.eraHands += 1;
       this.holder = {
         clientId: nextId,
+        ip: sess.ip,
         callsign: sess.callsign,
         region: sess.region,
         handNumber: this.meta.handCount,
@@ -338,14 +408,25 @@ export class DriveAEngine extends EventEmitter {
     }
   }
 
-  _assertHolder(clientId) {
+  _assertHolder(clientId, countRate = false) {
     if (!this.holder || this.holder.clientId !== clientId) {
       throw new Error('You do not currently hold the A:\\ floppy disk');
     }
     if (this.formatJob) {
       throw new Error('FORMAT A: /U is currently wiping cylinders — please wait');
     }
-    this.holder.lastActiveAt = Date.now();
+    const now = Date.now();
+    this.holder.lastActiveAt = now;
+    if (countRate && this.maxOpsPerMinute > 0) {
+      const sess = this.sessions.get(clientId);
+      if (sess) {
+        sess.opTimestamps = sess.opTimestamps.filter((t) => now - t < 60000);
+        if (sess.opTimestamps.length >= this.maxOpsPerMinute) {
+          throw new Error('Rate limit: slow down disk write/delete operations');
+        }
+        sess.opTimestamps.push(now);
+      }
+    }
     return this.holder;
   }
 
@@ -380,6 +461,9 @@ export class DriveAEngine extends EventEmitter {
     const prev = this.holder;
     if (!prev) return null;
     this.holder = null;
+    if (prev.ip && prev.ip !== 'unknown' && this.ejectCooldownSeconds > 0) {
+      this.ipCooldownUntil.set(prev.ip, Date.now() + this.ejectCooldownSeconds * 1000);
+    }
 
     let passTicket = null;
     if (createPassTicket && this.queue.length === 0) {
@@ -450,7 +534,7 @@ export class DriveAEngine extends EventEmitter {
   }
 
   writeFile(clientId, rawName, dataBase64, { isRepair = false, petFed = false } = {}) {
-    const h = this._assertHolder(clientId);
+    const h = this._assertHolder(clientId, true);
     const buf = Buffer.from(String(dataBase64 || ''), 'base64');
     if (buf.length > DISK_SIZE) {
       throw new Error('File exceeds 1.44MB floppy capacity');
@@ -487,7 +571,7 @@ export class DriveAEngine extends EventEmitter {
   }
 
   deleteFile(clientId, rawName) {
-    const h = this._assertHolder(clientId);
+    const h = this._assertHolder(clientId, true);
     const deleted = this.disk.deleteFile(rawName);
     this.meta.totalDeletes += 1;
     h.stats.bytesDeleted += deleted.size;
@@ -500,7 +584,7 @@ export class DriveAEngine extends EventEmitter {
   }
 
   undeleteFile(clientId, slot, firstChar) {
-    const h = this._assertHolder(clientId);
+    const h = this._assertHolder(clientId, true);
     const res = this.disk.undeleteFile(Number(slot), firstChar);
     this.meta.totalUndeletes += 1;
     this.meta.fileMeta[res.name] = {
@@ -576,6 +660,16 @@ export class DriveAEngine extends EventEmitter {
     fs.writeFileSync(archiveImgPath, this.disk.toBuffer());
     fs.writeFileSync(archiveMetaPath, JSON.stringify(record, null, 2));
     this.meta.museum.unshift(record);
+    // Enforce museum disk quota (prune oldest archived .img files beyond maxMuseumEras)
+    while (this.maxMuseumEras > 0 && this.meta.museum.length > this.maxMuseumEras) {
+      const oldest = this.meta.museum.pop();
+      if (oldest?.imgFile) {
+        const oldImg = path.join(this.museumDir, oldest.imgFile);
+        const oldJson = oldImg.replace(/\.img$/, '.json');
+        try { fs.rmSync(oldImg, { force: true }); } catch {}
+        try { fs.rmSync(oldJson, { force: true }); } catch {}
+      }
+    }
     return record;
   }
 

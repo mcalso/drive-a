@@ -26,6 +26,13 @@ const app = createDriveAServer({
   bitRotGraceHands:
     process.env.BIT_ROT_GRACE_HANDS !== undefined ? Number(process.env.BIT_ROT_GRACE_HANDS) : 5,
   formatStepMs: process.env.FORMAT_STEP_MS !== undefined ? Number(process.env.FORMAT_STEP_MS) : 300,
+  maxMuseumEras: process.env.MAX_MUSEUM_ERAS !== undefined ? Number(process.env.MAX_MUSEUM_ERAS) : 100,
+  ejectCooldownSeconds:
+    process.env.EJECT_COOLDOWN_SECONDS !== undefined ? Number(process.env.EJECT_COOLDOWN_SECONDS) : 30,
+  maxTotalWs: process.env.MAX_TOTAL_WS !== undefined ? Number(process.env.MAX_TOTAL_WS) : 300,
+  maxWsPerIp: process.env.MAX_WS_PER_IP !== undefined ? Number(process.env.MAX_WS_PER_IP) : 5,
+  trustProxy: process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true',
+  adminToken: process.env.ADMIN_TOKEN || '',
 });
 
 app.server.listen(port, host, () => {

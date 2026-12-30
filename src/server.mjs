@@ -1,7 +1,8 @@
 /**
- * Zero-dependency HTTP + WebSocket Server for Drive-A (A:\).
+ * Zero-dependency Hardened HTTP + WebSocket Server for Drive-A (A:\).
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -25,9 +26,19 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const BASE_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
+
+const SANDBOX_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none';";
+
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(status, {
+    ...BASE_SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
@@ -35,17 +46,139 @@ function sendJson(res, status, obj) {
   res.end(body);
 }
 
+function readJsonBody(req, maxBytes = 16384) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (c) => {
+      total += c.length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new Error('Body too large'));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function safeTokenMatch(provided, expected) {
+  if (!expected || !provided) return false;
+  const a = Buffer.from(String(provided), 'utf8');
+  const b = Buffer.from(String(expected), 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 /**
- * Create a complete Drive-A server instance (HTTP + WS + FAT12 Engine).
+ * Create a complete hardened Drive-A server instance (HTTP + WS + FAT12 Engine).
  */
 export function createDriveAServer(opts = {}) {
   const engine = new DriveAEngine(opts);
+  const trustProxy = Boolean(opts.trustProxy);
+  const adminToken = String(opts.adminToken || '').trim();
+  const maxTotalWs = Number(opts.maxTotalWs ?? 300);
+  const maxWsPerIp = Number(opts.maxWsPerIp ?? 5);
 
-  const server = http.createServer((req, res) => {
+  // Short-lived single-use sandbox tokens for HTTP-header CSP enforced .HTM execution
+  const sandboxTokens = new Map(); // nonce -> { htmlBuf, expiresAt }
+  const sandboxSweep = setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of sandboxTokens.entries()) {
+      if (v.expiresAt <= now) sandboxTokens.delete(k);
+    }
+  }, 15000);
+  sandboxSweep.unref();
+
+  function mintSandboxUrl(htmlBuf) {
+    // Cap pending nonces to prevent memory abuse
+    if (sandboxTokens.size > 64) {
+      const oldestKey = sandboxTokens.keys().next().value;
+      if (oldestKey) sandboxTokens.delete(oldestKey);
+    }
+    const nonce = crypto.randomBytes(12).toString('hex');
+    sandboxTokens.set(nonce, { htmlBuf, expiresAt: Date.now() + 30000 });
+    return `/sandbox-app/${nonce}`;
+  }
+
+  function getClientIp(req) {
+    if (trustProxy) {
+      const cf = req.headers['cf-connecting-ip'];
+      if (cf) return String(cf).trim();
+      const xff = req.headers['x-forwarded-for'];
+      if (xff) return String(xff).split(',')[0].trim();
+      const xri = req.headers['x-real-ip'];
+      if (xri) return String(xri).trim();
+    }
+    return String(req.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+  }
+
+  const server = http.createServer(async (req, res) => {
     const parsed = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = parsed.pathname;
 
-    // --- API endpoints ---
+    // --- Health check ---
+    if (pathname === '/healthz' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, era: engine.meta.era, hand: engine.meta.handCount });
+    }
+
+    // --- Hidden Admin Emergency Kill-Switch (only active when ADMIN_TOKEN is set) ---
+    if (pathname.startsWith('/api/admin/') && req.method === 'POST') {
+      if (!adminToken) return sendJson(res, 404, { error: 'Not found' });
+      const auth = String(req.headers.authorization || '');
+      const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+      if (!safeTokenMatch(bearer, adminToken)) {
+        return sendJson(res, 401, { error: 'Unauthorized' });
+      }
+      try {
+        const body = await readJsonBody(req);
+        if (pathname === '/api/admin/kick') {
+          return sendJson(res, 200, engine.adminKickHolder(body.reason || 'admin_kick'));
+        }
+        if (pathname === '/api/admin/delete') {
+          return sendJson(res, 200, engine.adminDeleteFile(body.name));
+        }
+        if (pathname === '/api/admin/ban') {
+          return sendJson(res, 200, engine.banIp(body.ip));
+        }
+        if (pathname === '/api/admin/unban') {
+          return sendJson(res, 200, engine.unbanIp(body.ip));
+        }
+        return sendJson(res, 404, { error: 'Unknown admin action' });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    // --- HTTP-Header Enforced Offline CSP Sandbox (.HTM folk apps) ---
+    const sbMatch = /^\/sandbox-app\/([a-f0-9]{24})$/.exec(pathname);
+    if (sbMatch && req.method === 'GET') {
+      const entry = sandboxTokens.get(sbMatch[1]);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        sandboxTokens.delete(sbMatch[1]);
+        res.writeHead(404, { ...BASE_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('Sandbox session expired');
+      }
+      sandboxTokens.delete(sbMatch[1]); // single-use!
+      res.writeHead(200, {
+        ...BASE_SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': SANDBOX_CSP,
+        'Cache-Control': 'no-store',
+        'Content-Length': entry.htmlBuf.length,
+      });
+      return res.end(entry.htmlBuf);
+    }
+
+    // --- Public API endpoints ---
     if (pathname === '/api/status' && req.method === 'GET') {
       return sendJson(res, 200, engine.getPublicSnapshot());
     }
@@ -62,6 +195,7 @@ export function createDriveAServer(opts = {}) {
       const buf = fs.readFileSync(imgFile);
       const padded = String(eraNum).padStart(4, '0');
       res.writeHead(200, {
+        ...BASE_SECURITY_HEADERS,
         'Content-Type': 'application/octet-stream',
         'Content-Disposition': `attachment; filename="drive-a-era-${padded}.img"`,
         'Content-Length': buf.length,
@@ -91,28 +225,20 @@ export function createDriveAServer(opts = {}) {
       }
     }
 
-    // Hardened sandbox host page for executing untrusted .HTML folk-apps offline (zero network!)
-    if (pathname === '/sandbox-host' && req.method === 'GET') {
-      const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"></head><body style="margin:0;background:#000;color:#0f0;font-family:monospace;padding:12px">Waiting for A:\\ executable...</body></html>`;
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;",
-        'X-Content-Type-Options': 'nosniff',
-      });
-      return res.end(html);
-    }
-
     // --- Static frontend files ---
     let rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
     rel = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
     const filePath = path.join(PUBLIC_DIR, rel);
     if (!filePath.startsWith(PUBLIC_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, { ...BASE_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('404 Not Found');
     }
     const ext = path.extname(filePath).toLowerCase();
     const body = fs.readFileSync(filePath);
+    const extra = ext === '.html' ? { 'X-Frame-Options': 'DENY' } : {};
     res.writeHead(200, {
+      ...BASE_SECURITY_HEADERS,
+      ...extra,
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Content-Length': body.length,
       'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
@@ -120,7 +246,16 @@ export function createDriveAServer(opts = {}) {
     res.end(body);
   });
 
-  const wsServer = new WsServer(server, { path: '/ws' });
+  server.requestTimeout = 15000;
+  server.headersTimeout = 10000;
+
+  const wsServer = new WsServer(server, {
+    path: '/ws',
+    maxTotalConnections: maxTotalWs,
+    maxConnectionsPerIp: maxWsPerIp,
+    getClientIp,
+    isIpBanned: (ip) => engine.isIpBanned(ip),
+  });
   const clientsById = new Map();
 
   // Wire engine broadcasts -> WebSocket clients
@@ -154,10 +289,13 @@ export function createDriveAServer(opts = {}) {
       data: { reason, receipt, passTicket },
     });
   });
+  engine.on('admin:disconnect_client', ({ clientId }) => {
+    clientsById.get(clientId)?.close(4003, 'banned');
+  });
 
   wsServer.on('connection', (client) => {
     clientsById.set(client.id, client);
-    const sess = engine.registerClient(client.id, {});
+    const sess = engine.registerClient(client.id, { ip: client.ip });
 
     client.sendJson({
       type: 'welcome',
@@ -211,7 +349,12 @@ export function createDriveAServer(opts = {}) {
           }
           case 'holder:read_file': {
             const file = engine.readFile(client.id, msg.name);
-            client.sendJson({ type: 'holder:file_data', reqId, data: file });
+            const ext = (file.name.split('.')[1] || '').toUpperCase();
+            const extra =
+              ext === 'HTM' || ext === 'HTML'
+                ? { sandboxUrl: mintSandboxUrl(Buffer.from(file.dataBase64, 'base64')) }
+                : {};
+            client.sendJson({ type: 'holder:file_data', reqId, data: { ...file, ...extra } });
             break;
           }
           case 'holder:write_file': {
@@ -270,6 +413,7 @@ export function createDriveAServer(opts = {}) {
   });
 
   function shutdown() {
+    clearInterval(sandboxSweep);
     wsServer.close();
     engine.close();
     return new Promise((resolve) => server.close(() => resolve()));
