@@ -1,0 +1,23 @@
+{
+  "name": "drive-a",
+  "version": "1.0.0",
+  "description": "A:\\ — The Internet's Only 1.44MB Floppy Disk. Real FAT12 filesystem, single-holder lease, sector bit-rot, 0xE5 ghost undelete, and FORMAT A:.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "floppy",
+    "fat12",
+    "retro",
+    "internet-experiment",
+    "zero-dependency",
+    "bit-rot"
+  ],
+  "license": "MIT"
+}

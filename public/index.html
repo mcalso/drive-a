@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>A:\ — The Internet's Only 1.44MB Floppy Disk</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%23000080'/><rect x='4' y='1' width='8' height='5' fill='%23c0c0c0'/><rect x='9' y='2' width='2' height='3' fill='%23000'/><rect x='3' y='8' width='10' height='7' fill='%23fff'/><rect x='3' y='8' width='10' height='2' fill='%23d00'/></svg>" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <main class="shell">
+    <!-- Live FORMAT A: /U Alarm Banner -->
+    <div id="alarmBanner" class="alarm-banner hidden">
+      <span id="alarmText">ALARM!</span>
+      <span id="alarmCyl">CYL 00/80</span>
+    </div>
+
+    <!-- Pass-to-Friend Ticket Banner -->
+    <div id="ticketBanner" class="w95-panel hidden" style="padding:6px 10px;background:#fef08a;color:#111;font-family:var(--font-mono);font-size:12px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;">
+      <span id="ticketBannerText"></span>
+      <button id="redeemTicketBtn" class="w95-btn primary">REDEEM &amp; INSERT</button>
+    </div>
+
+    <!-- Top Physical 3.5" Floppy Drive Bay -->
+    <header class="w95-panel drive-bay">
+      <div class="floppy-bezel">
+        <div class="drive-letter">A:\</div>
+        <div class="drive-slot-wrap">
+          <div id="driveSlot" class="drive-slot"></div>
+          <div class="drive-leds">
+            <span><i id="ledBusy" class="led"></i> R/W</span>
+            <span><i id="ledWp" class="led"></i> WP</span>
+            <span id="brandSub" style="opacity:.75">1.44MB FAT12</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="bay-center">
+        <div class="bay-stats-row">
+          <span class="pill"><span data-i18n="era">ERA</span> #<b id="statEra">1</b></span>
+          <span class="pill"><span data-i18n="hand">HAND</span> #<b id="statHand">0</b></span>
+          <span class="pill"><span data-i18n="online">ONLINE</span> <b id="statOnline">1</b></span>
+          <span class="pill"><span data-i18n="queue">QUEUE</span> <b id="statQueue">0</b></span>
+          <span class="pill" id="statFilesPill">0 FILES · 0 GHOSTS</span>
+        </div>
+        <div class="cap-bar-wrap">
+          <div class="cap-bar" title="Green = Used FAT12 sectors | Violet = Unallocated Ghost Dust">
+            <div id="capUsed" class="cap-used" style="width:0%"></div>
+            <div id="capGhost" class="cap-ghost" style="width:0%"></div>
+          </div>
+          <span id="capText">0 / 1,457,664 B</span>
+        </div>
+      </div>
+
+      <div class="bay-actions">
+        <div id="leaseClock" class="countdown-lcd hidden">05:00</div>
+        <button id="btnInsertOrQueue" class="w95-btn primary" data-i18n="insertBtn">INSERT A:\ FLOPPY</button>
+        <button id="btnLeaveQueue" class="w95-btn hidden" data-i18n="leaveQueueBtn">LEAVE QUEUE</button>
+        <button id="btnEject" class="w95-btn hidden" data-i18n="ejectBtn">EJECT A:\</button>
+        <button id="btnPassFriend" class="w95-btn success hidden" data-i18n="passFriendBtn">EJECT + PASS TICKET</button>
+        <button id="btnMuseum" class="w95-btn" data-i18n="museumBtn">ERA MUSEUM (.IMG)</button>
+      </div>
+    </header>
+
+    <!-- SPECTATOR / WAITING ROOM VIEW -->
+    <section id="spectatorView" class="spectator-grid">
+      <div class="w95-panel">
+        <div class="w95-titlebar">
+          <span data-i18n="radarTitle">LIVE 80-TRACK × 18-SECTOR MAGNETIC RADAR</span>
+          <div style="display:flex;gap:4px;">
+            <button id="btnRadarPlatter" class="w95-btn active-tab" style="padding:1px 6px;font-size:11px" data-i18n="viewPlatter">PLATTER</button>
+            <button id="btnRadarGrid" class="w95-btn" style="padding:1px 6px;font-size:11px" data-i18n="viewGrid">80×36 GRID</button>
+          </div>
+        </div>
+        <div class="radar-body">
+          <div style="font-size:11px;opacity:.85" data-i18n="radarSub">
+            Spectators cannot read contents — only track head movement &amp; sector heat.
+          </div>
+          <div class="radar-stage">
+            <canvas id="radarCanvas" width="540" height="340"></canvas>
+            <div class="chs-strip">
+              <span id="chsReadout">HEAD: IDLE · CYL 00 · HD 0 · SEC 01 (LBA 0000)</span>
+              <span id="headLastOp">OP: STANDBY</span>
+            </div>
+          </div>
+          <div class="radar-legend">
+            <span><i class="swatch" style="background:#facc15"></i>BOOT</span>
+            <span><i class="swatch" style="background:#f59e0b"></i>FAT1/2</span>
+            <span><i class="swatch" style="background:#38bdf8"></i>ROOT</span>
+            <span><i class="swatch" style="background:#22c55e"></i>USED</span>
+            <span><i class="swatch" style="background:#a855f7"></i>0xE5 GHOST</span>
+            <span><i class="swatch" style="background:#16211c"></i>FREE</span>
+          </div>
+          <div class="w95-inset holder-status-card">
+            <span id="holderStatusLine">DRIVE A:\ IS IDLE — INSERT DISK NOW</span>
+            <span id="queuePosBadge" style="font-weight:bold;color:#000080"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- IRC Waiting Room -->
+      <div class="w95-panel irc-window">
+        <div class="w95-titlebar">
+          <span data-i18n="lobbyTitle">#drive-a-lobby (IRC WAITING ROOM)</span>
+          <span id="ircOnlineTag">1 users</span>
+        </div>
+        <div class="identity-bar">
+          <label><span data-i18n="callsignLabel">CALLSIGN</span>:
+            <input id="inpCallsign" class="w95-input" maxlength="18" placeholder="STRANGER" />
+          </label>
+          <label><span data-i18n="regionLabel">CITY</span>:
+            <input id="inpRegion" class="w95-input" maxlength="18" placeholder="EARTH" />
+          </label>
+          <button id="btnSaveId" class="w95-btn" style="padding:3px 8px">SET</button>
+        </div>
+        <div id="ircLog" class="irc-log"></div>
+        <form id="ircForm" class="irc-input-bar">
+          <input id="ircInput" class="w95-input" maxlength="240" data-i18n-placeholder="chatPlaceholder" placeholder="Speculate what the holder is doing on A:\..." />
+          <button type="submit" class="w95-btn" data-i18n="sendBtn">SEND</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- HOLDER 1995 DESKTOP VIEW (Shown ONLY to the active floppy holder) -->
+    <section id="holderView" class="holder-workspace hidden">
+      <div class="w95-panel">
+        <div class="w95-titlebar">
+          <span id="holderTitleBar">A:\ — EXCLUSIVE FLOPPY ACCESS</span>
+          <span id="holderVolLabel" style="font-family:var(--font-mono);font-size:11px">VOL: DRIVE-A</span>
+        </div>
+
+        <div class="app-tabs">
+          <button class="w95-btn active-tab" data-tab="explorer" data-i18n="tabExplorer">A:\ EXPLORER</button>
+          <button class="w95-btn" data-tab="viewer" data-i18n="tabViewer">VIEWER / SANDBOX</button>
+          <button class="w95-btn" data-tab="forensics" data-i18n="tabForensics">HEXVIEW &amp; UNDELETE</button>
+          <button class="w95-btn danger" data-tab="format" data-i18n="tabFormat">CMD / FORMAT A:</button>
+        </div>
+
+        <!-- TAB 1: FILE EXPLORER -->
+        <div id="tab-explorer" class="app-pane">
+          <div class="explorer-toolbar">
+            <button id="btnNewTxt" class="w95-btn" data-i18n="newTxtBtn">+ NEW .TXT</button>
+            <button id="btnOpenPaint" class="w95-btn" data-i18n="paintBmpBtn">+ PIXEL .BMP</button>
+            <button id="btnUploadFile" class="w95-btn" data-i18n="uploadBtn">+ UPLOAD FILE</button>
+            <input id="hiddenFileInput" type="file" class="hidden" />
+            <span id="explorerFreeHint" style="margin-left:auto;font-family:var(--font-mono);font-size:11px;"></span>
+          </div>
+          <div class="w95-inset" style="max-height:385px;overflow:auto;">
+            <table class="file-table">
+              <thead>
+                <tr>
+                  <th data-i18n="colName">FILENAME</th>
+                  <th data-i18n="colSize">SIZE</th>
+                  <th data-i18n="colAge">AGE</th>
+                  <th data-i18n="colHealth">MAGNETIC</th>
+                  <th data-i18n="colActions">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="fileTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- TAB 2: VIEWER / NOTEPAD / SANDBOX -->
+        <div id="tab-viewer" class="app-pane hidden">
+          <div class="viewer-header">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>A:\</strong>
+              <input id="viewerFilename" class="w95-input" style="width:140px" placeholder="NOTE.TXT" maxlength="12" />
+              <span id="viewerMeta" style="opacity:.8"></span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="btnSaveText" class="w95-btn primary hidden" data-i18n="saveFileBtn">SAVE TO A:\</button>
+              <button id="btnRepairText" class="w95-btn success hidden" data-i18n="repairSaveBtn">TRANSCRIBE &amp; REPAIR</button>
+            </div>
+          </div>
+
+          <div id="viewerEmpty" class="w95-inset" style="padding:32px;text-align:center;font-family:var(--font-mono);opacity:.75;">
+            Select a file in A:\ EXPLORER (try PET.HTM, README.TXT, LOCKED.TXT, or WELCOME.BMP) or click + NEW .TXT.
+          </div>
+
+          <textarea id="notepadArea" class="w95-inset notepad-area hidden" spellcheck="false"></textarea>
+
+          <div id="bmpStage" class="bmp-stage hidden">
+            <img id="bmpImg" alt="BMP preview" />
+            <div id="bmpInfo" style="font-family:var(--font-mono);font-size:11px;color:#d1fae5"></div>
+          </div>
+
+          <div id="sandboxWrap" class="sandbox-wrap hidden">
+            <div class="sandbox-banner" data-i18n="sandboxNotice">OFFLINE SANDBOX (CSP: default-src none) — ZERO NETWORK ACCESS</div>
+            <iframe id="sandboxFrame" class="sandbox-frame" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+          </div>
+        </div>
+
+        <!-- TAB 3: HEXVIEW & UNDELETE FORENSICS -->
+        <div id="tab-forensics" class="app-pane hidden">
+          <div class="forensics-grid">
+            <div class="w95-panel" style="padding:8px;">
+              <div style="font-weight:bold;margin-bottom:4px" data-i18n="ghostTitle">MS-DOS UNDELETE — 0xE5 DELETED GHOSTS</div>
+              <div style="font-size:11px;opacity:.85;margin-bottom:6px" data-i18n="ghostHint"></div>
+              <div id="ghostList" class="w95-inset" style="max-height:145px;overflow:auto;"></div>
+            </div>
+
+            <div class="w95-panel" style="padding:8px;">
+              <div style="font-weight:bold;margin-bottom:6px" data-i18n="hexTitle">RAW 512-BYTE SECTOR HEXVIEW (LBA 0..2879)</div>
+              <div class="hex-controls">
+                <label style="font-family:var(--font-mono);font-size:11px">LBA:
+                  <input id="hexLbaInput" class="w95-input" type="number" min="0" max="2879" value="0" style="width:74px" />
+                </label>
+                <button id="btnHexRead" class="w95-btn">READ</button>
+                <button id="btnHexPrev" class="w95-btn">&lt;</button>
+                <button id="btnHexNext" class="w95-btn">&gt;</button>
+                <button id="btnJumpBoot" class="w95-btn" data-i18n="jumpBoot">BOOT (0)</button>
+                <button id="btnJumpFat" class="w95-btn" data-i18n="jumpFat">FAT1 (1)</button>
+                <button id="btnJumpRoot" class="w95-btn" data-i18n="jumpRoot">ROOT (19)</button>
+                <button id="btnJumpGhost" class="w95-btn" data-i18n="jumpGhost">NEXT GHOST</button>
+              </div>
+              <div id="hexChsInfo" style="font-family:var(--font-mono);font-size:11px;margin-bottom:4px;"></div>
+              <pre id="hexDump" class="hex-dump">Click READ to inspect raw 512-byte FAT12 sectors...</pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: DOS PROMPT & FORMAT A: -->
+        <div id="tab-format" class="app-pane hidden">
+          <div class="format-grid">
+            <div class="w95-inset" style="display:flex;flex-direction:column;">
+              <div id="dosTerm" class="dos-term">MS-DOS Prompt [Version 6.22 · Drive-A FAT12]
+Type HELP for commands (DIR, TYPE, DEL, CHKDSK, UNDELETE, FORMAT).
+
+</div>
+              <form id="dosForm" class="dos-input-row">
+                <span>A:\&gt;</span>
+                <input id="dosInput" autocomplete="off" spellcheck="false" placeholder="DIR" />
+              </form>
+            </div>
+
+            <div class="w95-panel nuke-box">
+              <div style="font-weight:bold;color:#b91c1c;font-size:13px" data-i18n="formatTitle">DANGER ZONE — FORMAT A:</div>
+              <div style="font-size:11px;line-height:1.45" data-i18n="formatWarn"></div>
+              <div id="nukeStatus" class="nuke-status">Checking write-protect tab...</div>
+              <input id="fmtLabel" class="w95-input" maxlength="11" value="DRIVE-A" placeholder="VOLUME LABEL (11 CHARS)" />
+              <textarea id="fmtEpitaph" class="w95-input" rows="3" maxlength="280" data-i18n-placeholder="epitaphPlaceholder" placeholder="Leave an epitaph..."></textarea>
+              <input id="fmtConfirm" class="w95-input" data-i18n-placeholder="confirmPlaceholder" placeholder="Type FORMAT A: /Y or FORMAT A: /U" />
+              <button id="btnFormatQuick" class="w95-btn danger" data-i18n="formatQuickBtn">QUICK FORMAT (FORMAT A: /Y)</button>
+              <button id="btnFormatFull" class="w95-btn danger" data-i18n="formatFullBtn">UNCONDITIONAL WIPE (FORMAT A: /U)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Holder Side Column: Compact Live Radar + IRC -->
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div class="w95-panel">
+          <div class="w95-titlebar">
+            <span>A:\ SECTOR MONITOR</span>
+            <span id="miniChs" style="font-family:var(--font-mono);font-size:10px">CYL 00</span>
+          </div>
+          <div style="padding:6px;background:#090e0c;">
+            <canvas id="miniRadarCanvas" width="320" height="200" style="width:100%;height:auto;display:block;cursor:crosshair"></canvas>
+          </div>
+        </div>
+        <div class="w95-panel irc-window" style="height:290px;">
+          <div class="w95-titlebar"><span>#drive-a-lobby</span><span id="holderIrcTag">LIVE</span></div>
+          <div id="holderIrcLog" class="irc-log"></div>
+          <form id="holderIrcForm" class="irc-input-bar">
+            <input id="holderIrcInput" class="w95-input" maxlength="240" placeholder="Tease the waiting room..." />
+            <button type="submit" class="w95-btn" data-i18n="sendBtn">SEND</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: Pixel Paint & Image-to-BMP Converter -->
+  <div id="paintModal" class="modal-backdrop hidden">
+    <div class="w95-panel modal-box">
+      <div class="w95-titlebar">
+        <span>PAINT.EXE — 16-COLOR PIXEL ART &amp; IMAGE→BMP DITHER</span>
+        <button class="w95-btn" id="closePaintBtn" style="padding:1px 6px">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <label style="font-family:var(--font-mono);font-size:12px">A:\
+            <input id="paintFilename" class="w95-input" value="ART.BMP" maxlength="12" style="width:120px" />
+          </label>
+          <button id="btnClearPaint" class="w95-btn">CLEAR</button>
+          <label class="w95-btn" style="cursor:pointer;">
+            IMPORT PHOTO → RETRO .BMP
+            <input id="photoDitherInput" type="file" accept="image/*" class="hidden" />
+          </label>
+          <span id="paintSizeEst" style="font-family:var(--font-mono);font-size:11px;margin-left:auto">3,382 B (48×48 BMP)</span>
+        </div>
+        <div class="paint-wrap">
+          <canvas id="paintCanvas" width="288" height="288"></canvas>
+          <div id="egaPalette" class="ega-pal"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button id="btnBurnPaint" class="w95-btn primary">BURN .BMP TO A:\</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Eject Receipt Card -->
+  <div id="receiptModal" class="modal-backdrop hidden">
+    <div class="w95-panel modal-box" style="max-width:500px;">
+      <div class="w95-titlebar">
+        <span data-i18n="receiptTitle">A:\ EJECT RECEIPT</span>
+        <button class="w95-btn" id="closeReceiptBtn" style="padding:1px 6px">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="ticketShareBox" class="w95-inset hidden" style="padding:8px;background:#fef9c3;color:#111;font-family:var(--font-mono);font-size:11px;">
+          <div data-i18n="ticketLinkMsg" style="font-weight:bold;margin-bottom:4px"></div>
+          <div style="display:flex;gap:6px;">
+            <input id="ticketUrlInput" class="w95-input" readonly style="flex:1" />
+            <button id="btnCopyTicketUrl" class="w95-btn primary" data-i18n="copyLinkBtn">COPY</button>
+          </div>
+        </div>
+        <canvas id="receiptCanvas" class="receipt-preview"></canvas>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button id="btnDownloadReceipt" class="w95-btn primary" data-i18n="downloadPng">DOWNLOAD PNG CARD</button>
+          <button id="btnCopyReceiptText" class="w95-btn" data-i18n="copyReceipt">COPY TEXT</button>
+          <button id="btnCloseReceipt2" class="w95-btn" data-i18n="closeBtn">CLOSE</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Era Museum -->
+  <div id="museumModal" class="modal-backdrop hidden">
+    <div class="w95-panel modal-box" style="max-width:740px;">
+      <div class="w95-titlebar">
+        <span data-i18n="museumTitle">ERA MUSEUM — ARCHIVED 1.44MB .IMG RELICS</span>
+        <button class="w95-btn" id="closeMuseumBtn" style="padding:1px 6px">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="museumList"></div>
+        <div id="museumInspector" class="w95-inset hidden" style="padding:10px;font-family:var(--font-mono);font-size:12px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom Classic Taskbar -->
+  <footer class="taskbar">
+    <div class="taskbar-left">
+      <button id="btnStartInfo" class="w95-btn" style="padding:2px 8px">💾 <b>A:\</b></button>
+      <span id="connPill" style="font-family:var(--font-mono);font-size:11px;">CONNECTING...</span>
+    </div>
+    <div class="taskbar-right">
+      <button id="btnToggleAudio" class="w95-btn" style="padding:2px 8px" data-i18n="soundOn">SFX ON</button>
+      <button id="btnToggleCrt" class="w95-btn" style="padding:2px 8px" data-i18n="crtOff">WIN95</button>
+      <button id="btnToggleLang" class="w95-btn" style="padding:2px 8px">中文 / EN</button>
+      <div id="trayClock" class="tray-clock">00:00:00</div>
+    </div>
+  </footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

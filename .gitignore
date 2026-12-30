@@ -1,0 +1,6 @@
+# Runtime floppy image & museum state
+data/
+*.log
+.DS_Store
+node_modules/
+.env

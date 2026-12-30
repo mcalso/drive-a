@@ -1,0 +1,16 @@
+services:
+  drive-a:
+    build: .
+    container_name: drive-a
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3500:3500"
+    volumes:
+      - ./data:/data
+    environment:
+      PORT: "3500"
+      DATA_DIR: "/data"
+      LEASE_SECONDS: "300"
+      WRITE_PROTECT_SECONDS: "21600"
+      MIN_FORMAT_HOLD_SECONDS: "60"
+      FORMAT_STEP_MS: "300"

@@ -1,0 +1,4 @@
+# Replace with your domain pointing to your VPS (e.g., sg_vpn)
+drive-a.example.com {
+    reverse_proxy 127.0.0.1:3500
+}
