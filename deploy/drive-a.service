@@ -1,20 +1,54 @@
 [Unit]
-Description=Drive-A (A:\) — The Internet's Only 1.44MB Floppy Disk
+Description=Drive-A (A:\) — The Internet's Only 1.44MB Floppy Disk (Hardened Sandbox)
 After=network.target
 
 [Service]
 Type=simple
+User=drivea
+Group=drivea
 WorkingDirectory=/opt/drive-a
+EnvironmentFile=/etc/drive-a/env
+
+# Kernel-level zero-egress for uid drivea (blocks ALL outbound NEW TCP/UDP)
+ExecStartPre=+/bin/sh -c '/usr/sbin/iptables -C OUTPUT -m owner --uid-owner drivea -m conntrack --ctstate NEW -j DROP 2>/dev/null || /usr/sbin/iptables -I OUTPUT -m owner --uid-owner drivea -m conntrack --ctstate NEW -j DROP'
+ExecStartPre=+/bin/sh -c '/usr/sbin/ip6tables -C OUTPUT -m owner --uid-owner drivea -m conntrack --ctstate NEW -j DROP 2>/dev/null || /usr/sbin/ip6tables -I OUTPUT -m owner --uid-owner drivea -m conntrack --ctstate NEW -j DROP'
+
 ExecStart=/usr/bin/node /opt/drive-a/src/index.mjs
 Restart=always
 RestartSec=3
-Environment=HOST=127.0.0.1
-Environment=PORT=3500
-Environment=DATA_DIR=/var/lib/drive-a
-Environment=LEASE_SECONDS=300
-Environment=WRITE_PROTECT_SECONDS=21600
-Environment=MIN_FORMAT_HOLD_SECONDS=60
-Environment=FORMAT_STEP_MS=300
+
+# Filesystem & Process Isolation
+ProtectSystem=strict
+ReadWritePaths=/var/lib/drive-a
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+UMask=0077
+
+# Privilege & Kernel Lockdown
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @raw-io @reboot @module @debug
+
+# Hard Resource Caps
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=64
+LimitNOFILE=1024
 
 [Install]
 WantedBy=multi-user.target
