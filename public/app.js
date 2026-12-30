@@ -262,6 +262,7 @@ function flashDriveLed(op) {
 }
 
 function switchMode(isHolder) {
+  document.querySelector('.drive-bay')?.classList.toggle('holder-active', isHolder);
   $('spectatorView').classList.toggle('hidden', isHolder);
   $('holderView').classList.toggle('hidden', !isHolder);
   $('btnInsertOrQueue').classList.toggle('hidden', isHolder || state.queuePos > 0);
