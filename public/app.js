@@ -2,7 +2,12 @@ import { DICT } from './i18n.js';
 import { FloppyAudio } from './audio.js';
 import { MagneticRadar } from './radar.js';
 import { renderReceiptCard } from './receipt.js';
-import { EGA16, encodeIndexedBmpBytes, imageElementToRetroBmp } from './bmp_client.js';
+import {
+  EGA16,
+  encodeIndexedBmpBytes,
+  imageElementToRetroBmp,
+  imageElementToTrueColorBmp,
+} from './bmp_client.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -338,7 +343,7 @@ function switchTab(tabName) {
 function fileIcon(name) {
   const ext = (name.split('.')[1] || '').toUpperCase();
   if (ext === 'HTM' || ext === 'HTML') return '🕹️';
-  if (ext === 'BMP') return '🖼️';
+  if (ext === 'BMP' || ext === 'JPG' || ext === 'PNG' || ext === 'GIF') return '🖼️';
   if (ext === 'DAT') return '💾';
   if (ext === 'TXT' || ext === 'MD') return '📄';
   return '📦';
@@ -470,10 +475,18 @@ async function openFile(name) {
     $('viewerFilename').readOnly = false;
     $('viewerMeta').textContent = `${f.size.toLocaleString()} B · Age ${f.ageHands}h · Rot ${f.rotCount}b · by ${f.creator}`;
 
-    if (ext === 'BMP') {
+    if (ext === 'BMP' || ext === 'JPG' || ext === 'PNG' || ext === 'GIF') {
       $('bmpStage').classList.remove('hidden');
-      $('bmpImg').src = `data:image/bmp;base64,${f.dataBase64}`;
-      $('bmpInfo').textContent = `A:\\${f.name} — Uncompressed FAT12 BMP (${f.size.toLocaleString()} bytes) · Bit-Rot flips: ${f.rotCount}`;
+      const mime =
+        ext === 'PNG' ? 'image/png' : ext === 'JPG' ? 'image/jpeg' : ext === 'GIF' ? 'image/gif' : 'image/bmp';
+      const imgEl = $('bmpImg');
+      imgEl.onload = () => {
+        const isSmallPixelArt = Math.max(imgEl.naturalWidth, imgEl.naturalHeight) <= 96;
+        imgEl.classList.toggle('pixel-art', isSmallPixelArt);
+        $('bmpInfo').textContent = `A:\\${f.name} — ${imgEl.naturalWidth}×${imgEl.naturalHeight} ${ext} (${f.size.toLocaleString()} bytes) · Bit-Rot flips: ${f.rotCount}`;
+      };
+      imgEl.src = `data:${mime};base64,${f.dataBase64}`;
+      $('bmpInfo').textContent = `A:\\${f.name} — ${ext} (${f.size.toLocaleString()} bytes) · Bit-Rot flips: ${f.rotCount}`;
       if (f.rotCount > 0) $('btnRepairText').classList.remove('hidden');
     } else if (ext === 'HTM' || ext === 'HTML') {
       $('sandboxWrap').classList.remove('hidden');
@@ -782,21 +795,32 @@ function initPixelPainter() {
   $('photoDitherInput').onchange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const mode = $('photoModeSelect')?.value || 'true240';
     const img = new Image();
     img.onload = () => {
-      const res = imageElementToRetroBmp(img, 96);
+      const res =
+        mode === 'retro96'
+          ? imageElementToRetroBmp(img, 96)
+          : mode === 'true140'
+            ? imageElementToTrueColorBmp(img, 140)
+            : imageElementToTrueColorBmp(img, 240);
       importedBmpBytes = res.bytes;
       const blob = new Blob([res.bytes], { type: 'image/bmp' });
       const prev = new Image();
       prev.onload = () => {
-        ctx.imageSmoothingEnabled = false;
-        ctx.clearRect(0, 0, c.width, c.height);
-        ctx.drawImage(prev, 0, 0, c.width, c.height);
+        ctx.imageSmoothingEnabled = mode !== 'retro96';
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, c.width, c.height);
+        const fit = Math.min(c.width / res.width, c.height / res.height);
+        const dw = Math.round(res.width * fit);
+        const dh = Math.round(res.height * fit);
+        ctx.drawImage(prev, Math.round((c.width - dw) / 2), Math.round((c.height - dh) / 2), dw, dh);
       };
       prev.src = URL.createObjectURL(blob);
       const base = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'PHOTO';
       $('paintFilename').value = `${base}.BMP`;
-      $('paintSizeEst').textContent = `${res.bytes.length.toLocaleString()} B (${res.width}×${res.height} Dithered BMP)`;
+      const tag = mode === 'retro96' ? '8-bit Dither BMP' : '24-bit TrueColor BMP';
+      $('paintSizeEst').textContent = `${res.bytes.length.toLocaleString()} B (${res.width}×${res.height} ${tag})`;
     };
     img.src = URL.createObjectURL(file);
     e.target.value = '';
@@ -1033,7 +1057,7 @@ function bindEvents() {
     }
   };
 
-  // Upload arbitrary small file (images automatically dithered to retro .BMP!)
+  // Upload arbitrary small file (photos converted cleanly to crisp 24-bit uncompressed BMP up to 240px!)
   $('btnUploadFile').onclick = () => $('hiddenFileInput').click();
   $('hiddenFileInput').onchange = async (e) => {
     const file = e.target.files?.[0];
@@ -1042,15 +1066,17 @@ function bindEvents() {
     if (file.type.startsWith('image/') && !file.name.toLowerCase().endsWith('.bmp')) {
       const img = new Image();
       img.onload = async () => {
-        const dithered = imageElementToRetroBmp(img, 96);
+        const converted = imageElementToTrueColorBmp(img, 240);
         const base = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'IMG';
         try {
           const res = await wsRequest({
             type: 'holder:write_file',
             name: `${base}.BMP`,
-            dataBase64: bytesToB64(dithered.bytes),
+            dataBase64: bytesToB64(converted.bytes),
           });
-          showToast(`Converted to retro BMP & burned A:\\${res.data.name} (${res.data.size.toLocaleString()} B)!`);
+          showToast(
+            `Burned A:\\${res.data.name} (${converted.width}×${converted.height} 24-bit BMP, ${res.data.size.toLocaleString()} B)!`
+          );
         } catch (err) {
           showToast(err.message, true);
         }

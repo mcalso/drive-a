@@ -96,12 +96,72 @@ export function encodeIndexedBmpBytes(width, height, indices) {
 }
 
 /**
+ * Encode an Image / HTMLImageElement into a crisp, uncompressed 24-bit True-Color Windows BMP.
+ * Zero dithering noise, 16.7M colors, authentic 1995 .BMP format, and safe for single-pixel Bit-Rot!
+ */
+export function imageElementToTrueColorBmp(img, maxDim = 240) {
+  const srcW = img.naturalWidth || img.width || 64;
+  const srcH = img.naturalHeight || img.height || 64;
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+  const w = Math.max(8, Math.round(srcW * scale));
+  const h = Math.max(8, Math.round(srcH * scale));
+
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  // Composite transparent PNGs cleanly onto white background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+
+  const rowStride = ((w * 3) + 3) & ~3; // 4-byte aligned BGR scanlines
+  const pixelDataSize = rowStride * h;
+  const dataOffset = 54;
+  const fileSize = dataOffset + pixelDataSize;
+  const buf = new Uint8Array(fileSize);
+  const dv = new DataView(buf.buffer);
+
+  buf[0] = 0x42; // 'B'
+  buf[1] = 0x4d; // 'M'
+  dv.setUint32(2, fileSize, true);
+  dv.setUint32(10, dataOffset, true);
+  dv.setUint32(14, 40, true);
+  dv.setInt32(18, w, true);
+  dv.setInt32(22, h, true);
+  dv.setUint16(26, 1, true);
+  dv.setUint16(28, 24, true); // 24 bpp true-color!
+  dv.setUint32(30, 0, true); // BI_RGB uncompressed
+  dv.setUint32(34, pixelDataSize, true);
+  dv.setInt32(38, 2835, true);
+  dv.setInt32(42, 2835, true);
+
+  for (let y = 0; y < h; y++) {
+    const srcRow = (h - 1 - y) * w * 4;
+    const dstRow = dataOffset + y * rowStride;
+    for (let x = 0; x < w; x++) {
+      const sp = srcRow + x * 4;
+      const dp = dstRow + x * 3;
+      buf[dp] = rgba[sp + 2]; // B
+      buf[dp + 1] = rgba[sp + 1]; // G
+      buf[dp + 2] = rgba[sp]; // R
+    }
+  }
+  return { width: w, height: h, bytes: buf };
+}
+
+/**
  * Downscale an Image / HTMLImageElement to `maxDim` and Floyd-Steinberg dither to 8-bit BMP.
  */
-export function imageElementToRetroBmp(img, maxDim = 96) {
-  const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-  const w = Math.max(8, Math.round((img.width || 64) * scale));
-  const h = Math.max(8, Math.round((img.height || 64) * scale));
+export function imageElementToRetroBmp(img, maxDim = 128) {
+  const srcW = img.naturalWidth || img.width || 64;
+  const srcH = img.naturalHeight || img.height || 64;
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+  const w = Math.max(8, Math.round(srcW * scale));
+  const h = Math.max(8, Math.round(srcH * scale));
 
   const c = document.createElement('canvas');
   c.width = w;

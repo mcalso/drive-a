@@ -811,11 +811,17 @@ body.crt-theme .badge-rot { color: #f87171; }
 }
 
 .bmp-stage img {
-  image-rendering: pixelated;
-  width: 256px;
+  image-rendering: auto;
   max-width: 100%;
+  max-height: 360px;
+  width: auto;
   height: auto;
   border: 2px solid #555;
+}
+
+.bmp-stage img.pixel-art {
+  image-rendering: pixelated;
+  width: 224px;
 }
 
 /* Forensics: UNDELETE + HEXVIEW */
