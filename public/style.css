@@ -977,6 +977,7 @@ body.crt-theme .badge-rot { color: #f87171; }
   image-rendering: pixelated;
   cursor: crosshair;
   background: #000;
+  touch-action: none;
 }
 
 .ega-pal {

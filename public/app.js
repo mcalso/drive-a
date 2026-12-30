@@ -735,6 +735,7 @@ const PAINT_DIM = 48;
 const paintGrid = new Uint8Array(PAINT_DIM * PAINT_DIM).fill(15);
 let paintColor = 4;
 let painting = false;
+let lastPaintPt = null;
 let importedBmpBytes = null;
 
 function initPixelPainter() {
@@ -751,26 +752,79 @@ function initPixelPainter() {
     }
   }
 
-  function paintAt(ev) {
-    importedBmpBytes = null;
-    $('paintSizeEst').textContent = `${54 + 1024 + PAINT_DIM * PAINT_DIM} B (48×48 BMP)`;
-    const r = c.getBoundingClientRect();
-    const x = Math.floor(((ev.clientX - r.left) / r.width) * PAINT_DIM);
-    const y = Math.floor(((ev.clientY - r.top) / r.height) * PAINT_DIM);
-    if (x >= 0 && x < PAINT_DIM && y >= 0 && y < PAINT_DIM) {
-      paintGrid[y * PAINT_DIM + x] = paintColor;
-      ctx.fillStyle = EGA16[paintColor];
-      ctx.fillRect(x * scale, y * scale, scale, scale);
+  function plotPixel(x, y) {
+    if (x < 0 || x >= PAINT_DIM || y < 0 || y >= PAINT_DIM) return;
+    paintGrid[y * PAINT_DIM + x] = paintColor;
+    ctx.fillStyle = EGA16[paintColor];
+    ctx.fillRect(x * scale, y * scale, scale, scale);
+  }
+
+  /** Bresenham line interpolation so rapid mouse/touch drags never leave gaps. */
+  function plotLine(x0, y0, x1, y1) {
+    let dx = Math.abs(x1 - x0);
+    let dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    while (true) {
+      plotPixel(x0, y0);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x0 += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y0 += sy;
+      }
     }
   }
 
+  function eventToGrid(ev) {
+    const r = c.getBoundingClientRect();
+    const x = Math.max(0, Math.min(PAINT_DIM - 1, Math.floor(((ev.clientX - r.left) / r.width) * PAINT_DIM)));
+    const y = Math.max(0, Math.min(PAINT_DIM - 1, Math.floor(((ev.clientY - r.top) / r.height) * PAINT_DIM)));
+    return { x, y };
+  }
+
+  function paintStrokeEvent(ev) {
+    if (importedBmpBytes) {
+      importedBmpBytes = null;
+      redrawPaint();
+    }
+    $('paintSizeEst').textContent = `${54 + 1024 + PAINT_DIM * PAINT_DIM} B (48×48 BMP)`;
+    const pt = eventToGrid(ev);
+    if (lastPaintPt) {
+      plotLine(lastPaintPt.x, lastPaintPt.y, pt.x, pt.y);
+    } else {
+      plotPixel(pt.x, pt.y);
+    }
+    lastPaintPt = pt;
+  }
+
   c.onpointerdown = (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
     painting = true;
-    paintAt(e);
+    lastPaintPt = null;
+    try { c.setPointerCapture(e.pointerId); } catch {}
+    paintStrokeEvent(e);
   };
-  window.addEventListener('pointerup', () => (painting = false));
+  const endStroke = () => {
+    painting = false;
+    lastPaintPt = null;
+  };
+  window.addEventListener('pointerup', endStroke);
+  window.addEventListener('pointercancel', endStroke);
   c.onpointermove = (e) => {
-    if (painting) paintAt(e);
+    if (!painting) return;
+    const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
+    if (events.length > 0) {
+      for (const ce of events) paintStrokeEvent(ce);
+    } else {
+      paintStrokeEvent(e);
+    }
   };
 
   const pal = $('egaPalette');
